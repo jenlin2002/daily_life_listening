@@ -1,4 +1,6 @@
 /* 美式生活館：測驗規則統一以段考題庫為準（使用者 2026-10-18）。
+ * 2026-12-16（使用者要求全站和單字配對一樣）：做完第一輪只對答案、不記點、不送試算表 → 訂正到全對 → 成績畫面「📤 送出成績」
+ *   才記點（第一次的分數）、寫試算表（第一次的作答）、有訂正再補送 1 點；做完到送出成績前不能離開這一頁。下面 1、4 的時間點以這段為準。
  * 作答方式維持「一題一題做、答完看解說」（使用者選的），測驗完成的成績畫面改成段考題庫的訂正規則：
  *   1. 做完 → 成績畫面；點數只算第一次。
  *   2. 有錯題時上方「✏️ 訂正錯誤」＋「錯誤全部訂正完畢再另加補送 1 點」：只重做答錯的題目，直到全對 → 補送 1 點（Points.earn kind:'fix-bonus'）。
@@ -16,7 +18,7 @@
   function get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function who() { var n = String(get('quizStudentName') || '').trim(); return (!n || /^訪客/.test(n)) ? '' : n; }
   function canSkip() { var n = who().toUpperCase(); return n === 'TEST' || n === 'PARENT'; }
-  function blocking() { return all.some(function (f) { return f.alive() && (f.pending || f.inFix()); }); }
+  function blocking() { return all.some(function (f) { return f.alive() && (f.pending || f.inFix() || f.ready); }); }
   var base = (document.currentScript && document.currentScript.src) ? document.currentScript.src.replace(/[^\/]*$/, '') : '';
   var css = document.createElement('style');
   css.textContent = '.fk-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px;padding:10px 14px;border-radius:14px;background:#fff4dc;border:2px solid #e7c98a;font:600 14.5px/1.5 "Noto Sans TC","Microsoft JhengHei",sans-serif;color:#6b4a12;text-align:left}'
@@ -37,8 +39,10 @@
     var hit = (a && a.getAttribute('href') !== '#' && a.target !== '_blank') || e.target.closest('.u-tab, .u-chip, .u-f, #zoneRow button, #bookRow button');
     if (!hit) return;
     e.preventDefault(); e.stopImmediatePropagation();
-    var names = all.filter(function (f) { return f.alive() && (f.pending || f.inFix()); }).map(function (f) { return f.name; }).join('、');
-    alert('「' + names + '」還有錯題，先按「✏️ 訂正錯誤」訂正完才能離開喔！');
+    var list = all.filter(function (f) { return f.alive() && (f.pending || f.inFix() || f.ready); });
+    var names = list.map(function (f) { return f.name; }).join('、');
+    alert(list.some(function (f) { return f.ready; }) && !list.some(function (f) { return f.pending || f.inFix(); })
+      ? '「' + names + '」還沒按「📤 送出成績」，送出後才能離開喔！' : '「' + names + '」還有錯題，先按「✏️ 訂正錯誤」訂正完、再按「📤 送出成績」才能離開喔！');
   }, true);
   window.addEventListener('beforeunload', function (e) { if (blocking()) { e.preventDefault(); e.returnValue = ''; } });
 
@@ -51,39 +55,54 @@
     f.idx = function (i) { return f.order[i]; };
     f.total = function () { return f.order.length; };
     f.tag = function () { return f.round > 0 && !f.finished ? '<div class="fk-fixtag">✏️ 第 ' + f.round + ' 次訂正：共 ' + f.order.length + ' 題（全部訂正完畢補送 1 點）</div>' : ''; };
-    f.reset = function () { f.order = full.slice(); f.round = 0; f.pending = false; f.skipped = false; f.finished = false; };
+    f.reset = function () { f.order = full.slice(); f.round = 0; f.pending = false; f.skipped = false; f.finished = false; f.ready = false; f.sent = false; };
+    // 做完一輪：只對答案（不記點、不送試算表）；全部對了（第一次就全對或訂正完）→ ready，等「送出成績」
     f.done = function (hist, score, el) {
       var wrong = f.order.filter(function (k, j) { return !(hist[j] && hist[j].isCorrect); });
       if (f.round === 0) {
-        f.first = score + ' / ' + f.order.length; f.clear();
-        o.sync(o.name, score, f.order.length, hist, el);
-      } else {
-        o.sync(o.name + '【第 ' + f.round + ' 次訂正】', score, f.order.length, hist, el, true);
+        f.first = score + ' / ' + f.order.length; f.firstScore = score; f.firstTotal = f.order.length; f.firstHist = hist; f.clear();
+        f.sent = false;
       }
+      f.el = el;
+      if (el) el.textContent = '';
       f.wrong = wrong; f.pending = wrong.length > 0 && !f.skipped;
-      if (!wrong.length && f.round > 0) {
-        f.finished = true;
-        var name = who();
+      f.ready = !wrong.length && !f.skipped;
+      if (!wrong.length && f.round > 0) f.finished = true;
+    };
+    // 送出成績：第一次的分數記點（engine／units 的 sync 會呼叫 Points.earn）、寫試算表；有訂正再補送 1 點
+    f.send = function () {
+      if (!f.ready) return;
+      var name = who(), el = f.el || document.createElement('div');
+      o.sync(o.name, f.firstScore, f.firstTotal, f.firstHist, el);
+      if (f.round > 0) setTimeout(function () {
         if (name) o.sync(o.name + '【全部訂正完成】補送 1 點', 1, 1, [{ q: '錯題全部訂正完成（共訂正 ' + f.round + ' 次）', picked: '', correct: '', isCorrect: true }], document.createElement('div'), true);
         if (window.Points && name) { try { Points.earn({ name: name, label: o.label() + '・' + o.name, mode: '訂正完成', kind: 'fix-bonus', correct: 1, total: 1 }); } catch (e) {} }
-      }
+      }, 2500);
+      f.ready = false; f.sent = true;
     };
     f.bar = function () {
       var exit = canSkip() ? '<button type="button" class="exit" data-lf-exit>🚪 立即離開</button>' : '';
       if (f.skipped) return '<div class="fk-bar done">🚪 已解除訂正限制（測試／家長帳號），可以離開：<a href="' + base + 'index.html">↩ 回美式生活館</a><a href="https://jenlin2002.github.io/">🏠 回主頁面</a></div>';
       if (f.pending) return '<div class="fk-bar"><button type="button" data-lf-fix>✏️ 訂正錯誤</button><span>還有 <b>' + f.wrong.length + ' 題</b>錯誤。按「訂正錯誤」把錯的題目重新作答，<b>錯誤全部訂正完畢再另加補送 1 點</b>；訂正完才能離開這一頁。</span>' + exit + '</div>';
-      if (f.round > 0) return '<div class="fk-bar done">🎉 錯題全部訂正完成（訂正 ' + f.round + ' 次）！補送 <b>1 點</b>。第一次的成績：' + f.first + '。</div>';
+      if (f.ready) return '<div class="fk-bar"><button type="button" data-lf-send style="background:#2e7d4f">📤 送出成績</button><span>' + (f.round > 0 ? '🎉 錯題全部訂正完成！' : '🎉 全對！') + '第一次的成績：<b>' + f.first + '</b>。按「送出成績」才會記點數' + (f.round > 0 ? '（再補送 1 點）' : '') + '；送出前不能離開這一頁。</span>' + exit + '</div>';
+      if (f.sent) return '<div class="fk-bar done">✅ 成績已送出：第一次 ' + f.first + (f.round > 0 ? '，錯題訂正 ' + f.round + ' 次，補送 <b>1 點</b>' : '') + '。</div>';
       return '';
     };
     f.bind = function (c, onFix, again) {
       f.host = c;
-      if (again) again.style.display = f.pending ? 'none' : '';
+      if (again) again.style.display = (f.pending || f.ready) ? 'none' : '';
+      var sb = c.querySelector('[data-lf-send]');
+      if (sb) sb.addEventListener('click', function () {
+        f.send();
+        var bar = c.querySelector('.fk-bar'); if (bar) bar.outerHTML = f.bar();
+        if (again) again.style.display = '';
+      });
       var b = c.querySelector('[data-lf-fix]');
       if (b) b.addEventListener('click', function () { f.round++; f.order = f.wrong.slice(); f.pending = false; onFix(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
       var x = c.querySelector('[data-lf-exit]');
       if (x) x.addEventListener('click', function () {
-        all.forEach(function (g) { if (g.pending || g.inFix()) { g.skipped = true; g.pending = false; } });
-        f.skipped = true; f.pending = false;
+        all.forEach(function (g) { if (g.pending || g.inFix() || g.ready) { g.skipped = true; g.pending = false; g.ready = false; } });
+        f.skipped = true; f.pending = false; f.ready = false;
         var bar = c.querySelector('.fk-bar'); if (bar) bar.outerHTML = f.bar();
         if (again) again.style.display = '';
       });
